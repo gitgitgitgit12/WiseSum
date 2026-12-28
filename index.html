@@ -1805,5 +1805,91 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 
 </style>
+<script id="wisesum-data-management">
+/* Local prototype data management. Embedded in WiseSum_merged.html. */
+function wmRemoveOrder(id){
+  S.orders=S.orders.filter(o=>o.id!==id);
+  // Keep bank records for reconciliation; deleting an order is not a refund.
+  S.txns.forEach(t=>{if(t.orderId===id){t.orderId='';t.manual=false;t.by='訂單已刪除，待重新配對'}});
+}
+function wmOptions(type,groupId){
+  if(type==='order')return S.orders.filter(o=>!groupId||o.groupId===groupId).map(o=>[o.id,o.id+' · '+o.buyer+' · NT$ '+fmt(o.sell)]);
+  if(type==='txn')return S.txns.map(t=>[t.id,t.date+' · '+t.memo+' · NT$ '+sgn(t.amount)]);
+  if(type==='item')return giGroups().filter(g=>!groupId||g.id===groupId).flatMap(g=>g.items.map(i=>[g.id+'|'+i.id,g.name+' · '+i.name]));
+  if(type==='group')return giGroups().map(g=>[g.id,g.name]);
+  if(type==='category')return giCategories().map(c=>[c.id,c.name]);
+  return [];
+}
+function wmPanel(groupId=''){
+  return '<details class="card" style="margin-bottom:14px"><summary><b>資料刪除與匯入管理</b></summary>'+
+    '<p class="note">選擇錯誤資料後可刪除。刪除會更新本機工作區，建議先匯出備份。</p>'+
+    '<div class="row2"><label class="f">資料類型<select class="wm-type" onchange="wmRefresh(this)">'+
+    [['order','訂單'],['item','團購品項'],['group','代購批次'],['category','批次類別'],['txn','交易紀錄']].map(([v,n])=>giOpt(v,n,'order')).join('')+
+    '</select></label><label class="f">選擇資料<select class="wm-target">'+wmOptions('order',groupId).map(([v,n])=>giOpt(v,n,'')).join('')+
+    '</select></label></div><button class="btn bad" onclick="wmDelete(this)">刪除選取資料</button>'+
+    '<p class="note">刪除訂單會保留銀行交易並解除配對。刪除品項會移除該品項的訂購明細並重算金額，沒有剩餘商品的訂單會一併刪除。刪除批次會刪除其訂單並解除交易配對。類別須先移走所屬批次。</p>'+
+    '<button class="btn ghost" onclick="wmClearImport()">清除匯入暫存／重新選檔</button>'+
+    '<p class="note">只清除尚在匯入精靈中的表格與貼上內容，不會刪除電腦原始檔或已匯入的資料。</p></details>';
+}
+function wmRefresh(el){
+  const panel=el.closest('details'),target=panel.querySelector('.wm-target');
+  // The initial panel may be scoped to an activity. Other types show all records.
+  const scope=el.value==='order'||el.value==='item'?panel.dataset.group||'':'';
+  target.innerHTML=wmOptions(el.value,scope).map(([v,n])=>giOpt(v,n,'')).join('');
+}
+function wmDelete(button){
+  if(guardLock())return;
+  const p=button.closest('details'),type=p.querySelector('.wm-type').value,id=p.querySelector('.wm-target').value;
+  if(!id){toast('沒有可刪除的資料');return}
+  const label=p.querySelector('.wm-target').selectedOptions[0]?.textContent||'';
+  let action;
+  if(type==='order'){
+    if(!S.orders.some(o=>o.id===id))return;
+    action=()=>wmRemoveOrder(id);
+  }else if(type==='txn'){
+    action=()=>{S.txns=S.txns.filter(t=>t.id!==id)};
+  }else if(type==='item'){
+    const [gid,iid]=id.split('|'),g=giGroups().find(x=>x.id===gid);
+    if(!g)return;
+    action=()=>{
+      g.items=g.items.filter(i=>i.id!==iid);
+      S.orders.filter(o=>o.groupId===gid).forEach(o=>{
+        o.groupLines=(o.groupLines||[]).filter(l=>l.itemId!==iid);
+        if(!o.groupLines.length)wmRemoveOrder(o.id);
+        else giRecalc(o,g);
+      });
+    };
+  }else if(type==='group'){
+    action=()=>{
+      S.orders.filter(o=>o.groupId===id).map(o=>o.id).forEach(wmRemoveOrder);
+      S.groups=S.groups.filter(g=>g.id!==id);
+      if(S.groupSelected===id)S.groupSelected='';
+      if(S.buyerGroup===id)S.buyerGroup='__all';
+      giImport=undefined;
+    };
+  }else if(type==='category'){
+    if(giGroups().some(g=>g.categoryId===id)){toast('請先將所屬批次移至其他類別');return}
+    action=()=>{S.groupCategories=giCategories().filter(c=>c.id!==id)};
+  }
+  if(!action)return;
+  if(!confirm('確定刪除「'+label+'」？此操作會變更本機資料。請確認相關訂單與帳務留存需求。'))return;
+  action();businessEvent('刪除',type+' '+id,'','', '使用者手動刪除');
+  giImport=undefined;save();render();toast('已刪除選取資料');
+}
+function wmClearImport(){
+  if(!confirm('清除匯入暫存與貼上的內容？已匯入的訂單及交易會保留。'))return;
+  giImport=undefined;S.csv='';S.pasteRaw='';S.bulk=null;
+  if(S.map)S.map={date:-1,memo:-1,amount:-1,ref:-1};
+  save();render();toast('已清除匯入暫存');
+}
+const wmOldLocaldata=localdata,wmOldKpop=kpop,wmOldBuyers=buyers,wmOldOrders=orders,wmOldImp=imp;
+localdata=function(){return wmPanel()+wmOldLocaldata()};
+kpop=function(){return wmPanel()+wmOldKpop()};
+buyers=function(){return wmPanel()+wmOldBuyers()};
+orders=function(m){return wmPanel()+wmOldOrders(m)};
+imp=function(m){return wmPanel()+wmOldImp(m)};
+
+render();
+</script>
 </body>
 </html>
